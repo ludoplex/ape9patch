@@ -7,35 +7,42 @@ binary rewriter — from `x86_64` Linux **ELF** binaries to
 [Cosmopolitan](https://github.com/jart/cosmopolitan) **APE polyglot** binaries, across
 AMD64 and AArch64.
 
-Upstream e9patch is ELF-only. An APE binary is a single file that is simultaneously a DOS MZ
-executable, a shell script, a PE executable and an ELF — and, critically, **it carries no
-embedded `x86_64` ELF header at all**. The ELF-header and program-header paths that upstream
-relies on have nothing to read. `ape9patch` is the layer that makes APE a rewritable target.
+Upstream e9patch is ELF-only: it reads an ELF header at the start of the file. An APE binary
+is a single file that is simultaneously a DOS MZ executable, a shell script, a PE executable
+and an ELF for each CPU architecture, and **its ELF headers are not at a fixed offset**. Each
+one is text: the body of a shell `printf '\177ELF...'` statement in the first 8192 bytes. The
+header that upstream expects at offset 0 is not there. `ape9patch` is the layer that makes APE
+a rewritable target.
 
 ## Why APE needs its own layer
 
-Structure recovered by reverse-engineering real `cosmocc` output
-(see [`doc/ape-anatomy-analysis.md`](doc/ape-anatomy-analysis.md)):
+Structure as the APE specification defines it (`ape/specification.md` in jart/cosmopolitan),
+measured on `cosmocc` 4.0.2 output (hello world, 409412 bytes). Background:
+[`doc/ape-anatomy-analysis.md`](doc/ape-anatomy-analysis.md).
 
 ```
-0x00000   MZ header "MZqFpD" + shell-script bootstrap
-0x10A58   PE header (e_lfanew points here)
-0x11000   .text     <- file offset == RVA in APE
-0x2F000   .rdata
-0x35000   .data
-0x3C000   ARM64 ELF  (aarch64 only - NOT x86-64)
-EOF-256   ZipOS (.cosmo, .symtab.amd64, .symtab.arm64)
+0x00000   "MZqFpD='" + MZ stub + shell-script bootstrap
+0x0038D   printf '...'   x86-64 ELF header   (e_machine 62,  e_phoff 0xB48)
+0x004AA   printf '...'   AArch64 ELF header  (e_machine 183, e_phoff 0xEA8)
+0x00C98   x86-64 Mach-O header  (dd bs=1 skip=3224 count=528)
+0x10000   x86-64 PT_LOAD R+X, vaddr 0x400000
+0x10A58   PE header, ImageBase 0x3F0000  (.text RVA 0x11000 at file 0x11000)
+0x3C000   AArch64 PT_LOAD R+X, vaddr 0x800000000
+0x63E60   ZipOS central directory (.cosmo, .symtab.amd64, .symtab.arm64)
 ```
 
 Consequences that drive the design:
 
-- **No `x86_64` ELF header.** PE sections are used as ground truth for address translation.
-- **`file_offset` frequently equals RVA**, but not always — the mapping is computed per
-  section rather than assumed.
-- **The ARM64 ELF at `0x3C000` is a separate image view.** Patching an x86-64 offset must not
-  disturb it, and vice versa.
+- **ELF headers are shell text.** There is one `printf` statement for each architecture, and
+  `e_machine` of the decoded header says which one it is. The program headers at its
+  `e_phoff` map virtual addresses to file offsets.
+- **x86-64 code has two names.** Virtual address `0x401000` through the ELF program headers
+  and RVA `0x11000` through the PE section table give the same file offset. Each mapping is
+  computed from its own headers; neither is assumed.
+- **The AArch64 image is a separate range** with its own ELF header and program headers.
+  Patching x86-64 bytes does not touch it, and vice versa.
 - **ZipOS occupies the tail of the file**, holding `.cosmo` and the per-architecture symbol
-  tables.
+  tables. A patch that overlaps it is refused unless the caller turns that protection off.
 
 ## What ships today
 
@@ -43,9 +50,10 @@ Consequences that drive the design:
 |---|---|
 | APE detection | `e9_ape_detect()` |
 | APE parsing into image views | `e9_ape_parse()` -> `E9_APEInfo` |
-| Address translation | `e9_ape_rva_to_offset()` / `e9_ape_offset_to_rva()` |
-| In-place delta patching | `e9_ape_patch_offset()` / `e9_ape_patch_rva()` / `e9_ape_patch()` |
-| ZipOS entry enumeration | `e9_ape_zipos_exists()` / `e9_ape_zipos_free_list()` |
+| Address translation, ELF view per architecture | `e9_ape_vaddr_to_offset()` / `e9_ape_offset_to_vaddr()` |
+| Address translation, PE view | `e9_ape_rva_to_offset()` / `e9_ape_offset_to_rva()` |
+| In-place delta patching | `e9_ape_patch_offset()` / `e9_ape_patch_vaddr()` / `e9_ape_patch_rva()` / `e9_ape_patch()` |
+| ZipOS entry enumeration | `e9_ape_zipos_list()` / `e9_ape_zipos_exists()` / `e9_ape_zipos_free_list()` |
 | Live reload / hot patching | `src/e9patch/e9livereload.c` |
 | Cross-platform process memory | `src/e9patch/e9procmem.c` |
 | Info dump | `e9_ape_dump_info()` |
@@ -65,8 +73,9 @@ the same length as the bytes they replace. This is what the live-reload path is 
 (`e9livereload.c` treats Binaryen-produced patches as same-size replacements).
 
 Trampoline-based *insertion* — upstream's `e9trampoline` machinery, which is what gives
-e9patch its ELF instrumentation power — is **not wired into the APE path**. Same-size
-overwrites are safe across the disjoint MZ / PE / ELF / ZipOS regions by construction;
+e9patch its ELF instrumentation power — is **not wired into the APE path**. A same-size
+overwrite stays coherent because the PE and ELF views of the x86-64 code name the same file
+bytes, and the AArch64 image and ZipOS are separate ranges;
 trampoline-grade insertion on APE would additionally have to preserve coherence between the
 image views, and that is not implemented here. The ELF and APE feature sets are not
 equivalent.
@@ -79,6 +88,7 @@ First-party APE work (no counterpart upstream):
 src/e9patch/e9ape.c          e9ape.h          APE detect / parse / address map / patch
 src/e9patch/e9livereload.c   e9livereload.h   live reload + hot patching
 src/e9patch/e9procmem.c      e9procmem.h      unified cross-platform process memory
+test/unit/ape_test.c                          APE parser and patcher tests
 doc/ape-anatomy-analysis.md                   RE analysis of APE structure
 specs/e9ape.schema  e9ape.sm                  APE model + state machine
 specs/e9livereload.schema                     live-reload model
