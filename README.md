@@ -17,7 +17,7 @@ a rewritable target.
 ## Why APE needs its own layer
 
 Structure as the APE specification defines it (`ape/specification.md` in jart/cosmopolitan),
-measured on `cosmocc` 4.0.2 output (hello world, 409412 bytes). Background:
+measured on `cosmocc` 5.0.0 output (hello world, 542089 bytes). Background:
 [`doc/ape-anatomy-analysis.md`](doc/ape-anatomy-analysis.md).
 
 ```
@@ -25,10 +25,10 @@ measured on `cosmocc` 4.0.2 output (hello world, 409412 bytes). Background:
 0x0038D   printf '...'   x86-64 ELF header   (e_machine 62,  e_phoff 0xB48)
 0x004AA   printf '...'   AArch64 ELF header  (e_machine 183, e_phoff 0xEA8)
 0x00C98   x86-64 Mach-O header  (dd bs=1 skip=3224 count=528)
-0x10000   x86-64 PT_LOAD R+X, vaddr 0x400000
-0x10A58   PE header, ImageBase 0x3F0000  (.text RVA 0x11000 at file 0x11000)
-0x3C000   AArch64 PT_LOAD R+X, vaddr 0x800000000
-0x63E60   ZipOS central directory (.cosmo, .symtab.amd64, .symtab.arm64)
+0x10000   x86-64 PT_LOAD R+X, vaddr 0x4200000
+0x10A90   PE header, ImageBase 0x41F0000  (.text RVA 0x11000 at file 0x11000)
+0x4C000   AArch64 PT_LOAD R+X, vaddr 0x800000000
+0x844A5   ZipOS central directory (.cosmo, .symtab.amd64, .symtab.arm64)
 ```
 
 Consequences that drive the design:
@@ -36,7 +36,7 @@ Consequences that drive the design:
 - **ELF headers are shell text.** There is one `printf` statement for each architecture, and
   `e_machine` of the decoded header says which one it is. The program headers at its
   `e_phoff` map virtual addresses to file offsets.
-- **x86-64 code has two names.** Virtual address `0x401000` through the ELF program headers
+- **x86-64 code has two names.** Virtual address `0x4201000` through the ELF program headers
   and RVA `0x11000` through the PE section table give the same file offset. Each mapping is
   computed from its own headers; neither is assumed.
 - **The AArch64 image is a separate range** with its own ELF header and program headers.
@@ -109,10 +109,10 @@ file run on Linux, macOS, Windows and the BSDs (x86-64 and AArch64). The
 version and its sha256 are pinned in [`tool/cosmocc.mk`](tool/cosmocc.mk).
 
 ```sh
-make -f Makefile.e9studio toolchain   # once: fetch cosmocc 4.0.2, verify sha256
+make -f Makefile.e9studio toolchain   # once: fetch cosmocc 5.0.0, verify sha256
 make -f Makefile.e9studio             # build/e9studio.com (APE layer + tool)
 make -f Makefile.e9studio check       # unit tests, --self-test, vendor tests
-make -f Makefile.e9studio COSMOCC=/path/to/cosmocc-4.0.2   # reuse an unpacked toolchain
+make -f Makefile.e9studio COSMOCC=/path/to/cosmocc-5.0.0   # reuse an unpacked toolchain
 ```
 
 `Makefile.cosmo` remains as a compatibility entry point and forwards to the
