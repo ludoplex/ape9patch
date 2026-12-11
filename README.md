@@ -122,7 +122,8 @@ same build. Upstream's `e9patch`/`e9tool` are still built natively with `make`
 
 Every named function is indexed in [`FUNCTION_MANIFEST.md`](FUNCTION_MANIFEST.md)
 and a `FUNCTION_SUBMANIFEST.md` per directory; they are regenerated with each
-change and checked by a drift gate.
+change and checked by a drift gate. No hosted CI runs, so run it before you push:
+`sh .github/ci-kit/drift-gate.sh -C . -g 'python3 .github/ci-kit/manifest-gen.py .'`.
 
 ## Related
 
